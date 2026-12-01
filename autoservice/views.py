@@ -1,1 +1,249 @@
-from django.shortcuts import render
+from datetime import timedelta
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from .audit import log_action
+from .models import ActionLog, Appointment, Car, Mechanic, Service, UserProfile
+from .permissions import (
+    IsAppointmentParticipantOrStaffAdmin,
+    IsCarOwnerOrStaffAdmin,
+    IsStaffOrAdmin,
+    IsStaffOrAdminOrReadOnly,
+    get_user_role,
+)
+from .serializers import (
+    ActionLogSerializer,
+    AppointmentSerializer,
+    AppointmentStatusSerializer,
+    CarSerializer,
+    MechanicSerializer,
+    RegisterSerializer,
+    ServiceSerializer,
+    UserProfileSerializer,
+)
+
+ALLOWED_TRANSITIONS = {
+    Appointment.Status.CREATED: {
+        Appointment.Status.CONFIRMED,
+        Appointment.Status.CANCELLED,
+    },
+    Appointment.Status.CONFIRMED: {
+        Appointment.Status.COMPLETED,
+        Appointment.Status.CANCELLED,
+    },
+    Appointment.Status.COMPLETED: set(),
+    Appointment.Status.CANCELLED: set(),
+}
+
+
+class RegisterView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = RegisterSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        log_action(
+            actor=user,
+            action="user_registered",
+            target_model="User",
+            target_id=user.id,
+            details={"username": user.username},
+        )
+        profile = user.profile
+        return Response(
+            UserProfileSerializer(profile).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class MeProfileView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        profile, _ = UserProfile.objects.get_or_create(
+            user=request.user,
+            defaults={"role": get_user_role(request.user)},
+        )
+        return Response(UserProfileSerializer(profile).data)
+
+    def patch(self, request):
+        profile, _ = UserProfile.objects.get_or_create(
+            user=request.user,
+            defaults={"role": get_user_role(request.user)},
+        )
+        serializer = UserProfileSerializer(profile, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        log_action(
+            actor=request.user,
+            action="profile_updated",
+            target_model="UserProfile",
+            target_id=profile.id,
+            details={"fields": list(serializer.validated_data.keys())},
+        )
+        return Response(serializer.data)
+
+
+class CarViewSet(viewsets.ModelViewSet):
+    serializer_class = CarSerializer
+    permission_classes = [IsAuthenticated, IsCarOwnerOrStaffAdmin]
+
+    def get_queryset(self):
+        role = get_user_role(self.request.user)
+        if role in (UserProfile.Role.STAFF, UserProfile.Role.ADMIN):
+            return Car.objects.select_related("owner").all()
+        return Car.objects.select_related("owner").filter(owner=self.request.user)
+
+    def perform_create(self, serializer):
+        car = serializer.save(owner=self.request.user)
+        log_action(
+            actor=self.request.user,
+            action="car_created",
+            target_model="Car",
+            target_id=car.id,
+            details={"license_plate": car.license_plate},
+        )
+
+    def perform_update(self, serializer):
+        car = serializer.save()
+        log_action(
+            actor=self.request.user,
+            action="car_updated",
+            target_model="Car",
+            target_id=car.id,
+            details={"license_plate": car.license_plate},
+        )
+
+    def perform_destroy(self, instance):
+        car_id = instance.id
+        plate = instance.license_plate
+        instance.delete()
+        log_action(
+            actor=self.request.user,
+            action="car_deleted",
+            target_model="Car",
+            target_id=car_id,
+            details={"license_plate": plate},
+        )
+
+
+class ServiceViewSet(viewsets.ModelViewSet):
+    queryset = Service.objects.all()
+    serializer_class = ServiceSerializer
+    permission_classes = [IsStaffOrAdminOrReadOnly]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if get_user_role(self.request.user) == UserProfile.Role.CLIENT:
+            return qs.filter(is_active=True)
+        return qs
+
+    def perform_create(self, serializer):
+        service = serializer.save()
+        log_action(
+            actor=self.request.user,
+            action="service_created",
+            target_model="Service",
+            target_id=service.id,
+            details={"name": service.name},
+        )
+
+
+class MechanicViewSet(viewsets.ModelViewSet):
+    queryset = Mechanic.objects.all()
+    serializer_class = MechanicSerializer
+    permission_classes = [IsStaffOrAdminOrReadOnly]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if get_user_role(self.request.user) == UserProfile.Role.CLIENT:
+            return qs.filter(is_active=True)
+        return qs
+
+    def perform_create(self, serializer):
+        mechanic = serializer.save()
+        log_action(
+            actor=self.request.user,
+            action="mechanic_created",
+            target_model="Mechanic",
+            target_id=mechanic.id,
+            details={"full_name": mechanic.full_name},
+        )
+
+
+class AppointmentViewSet(viewsets.ModelViewSet):
+    serializer_class = AppointmentSerializer
+    permission_classes = [IsAuthenticated, IsAppointmentParticipantOrStaffAdmin]
+
+    def get_queryset(self):
+        role = get_user_role(self.request.user)
+        qs = Appointment.objects.select_related("client", "car", "service", "mechanic")
+        if role in (UserProfile.Role.STAFF, UserProfile.Role.ADMIN):
+            return qs.all()
+        return qs.filter(client=self.request.user)
+
+    def perform_create(self, serializer):
+        service = serializer.validated_data["service"]
+        scheduled_at = serializer.validated_data["scheduled_at"]
+        end_at = scheduled_at + timedelta(minutes=service.duration_minutes)
+        appointment = serializer.save(
+            client=self.request.user,
+            status=Appointment.Status.CREATED,
+            end_at=end_at,
+        )
+        log_action(
+            actor=self.request.user,
+            action="appointment_created",
+            target_model="Appointment",
+            target_id=appointment.id,
+            appointment=appointment,
+            details={"status": appointment.status, "service_id": service.id},
+        )
+
+    @action(detail=True, methods=["post", "patch"], url_path="status")
+    def set_status(self, request, pk=None):
+        appointment = self.get_object()
+        self.check_object_permissions(request, appointment)
+
+        serializer = AppointmentStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        new_status = serializer.validated_data["status"]
+        role = get_user_role(request.user)
+
+        if new_status not in ALLOWED_TRANSITIONS.get(appointment.status, set()):
+            return Response(
+                {"detail": f"Переход из статуса '{appointment.status}' в '{new_status}' запрещён."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if role == UserProfile.Role.CLIENT and new_status != Appointment.Status.CANCELLED:
+            return Response(
+                {"detail": "Клиент может только отменить свою запись."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        old_status = appointment.status
+        appointment.status = new_status
+        if "mechanic" in serializer.validated_data:
+            appointment.mechanic = serializer.validated_data["mechanic"]
+        appointment.save()
+
+        log_action(
+            actor=request.user,
+            action="appointment_status_changed",
+            target_model="Appointment",
+            target_id=appointment.id,
+            appointment=appointment,
+            details={"from": old_status, "to": new_status},
+        )
+        return Response(AppointmentSerializer(appointment).data)
+
+
+class ActionLogViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = ActionLog.objects.select_related("actor", "appointment").all()
+    serializer_class = ActionLogSerializer
+    permission_classes = [IsAuthenticated, IsStaffOrAdmin]
