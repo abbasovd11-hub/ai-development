@@ -1,9 +1,12 @@
 from datetime import timedelta
+
+from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
 from .audit import log_action
 from .models import ActionLog, Appointment, Car, Mechanic, Service, UserProfile
 from .permissions import (
@@ -23,6 +26,7 @@ from .serializers import (
     ServiceSerializer,
     UserProfileSerializer,
 )
+
 
 ALLOWED_TRANSITIONS = {
     Appointment.Status.CREATED: {
@@ -45,6 +49,7 @@ class RegisterView(APIView):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
+
         log_action(
             actor=user,
             action="user_registered",
@@ -52,7 +57,9 @@ class RegisterView(APIView):
             target_id=user.id,
             details={"username": user.username},
         )
+
         profile = user.profile
+
         return Response(
             UserProfileSerializer(profile).data,
             status=status.HTTP_201_CREATED,
@@ -67,6 +74,7 @@ class MeProfileView(APIView):
             user=request.user,
             defaults={"role": get_user_role(request.user)},
         )
+
         return Response(UserProfileSerializer(profile).data)
 
     def patch(self, request):
@@ -74,9 +82,15 @@ class MeProfileView(APIView):
             user=request.user,
             defaults={"role": get_user_role(request.user)},
         )
-        serializer = UserProfileSerializer(profile, data=request.data, partial=True)
+
+        serializer = UserProfileSerializer(
+            profile,
+            data=request.data,
+            partial=True,
+        )
         serializer.is_valid(raise_exception=True)
         serializer.save()
+
         log_action(
             actor=request.user,
             action="profile_updated",
@@ -84,6 +98,7 @@ class MeProfileView(APIView):
             target_id=profile.id,
             details={"fields": list(serializer.validated_data.keys())},
         )
+
         return Response(serializer.data)
 
 
@@ -93,12 +108,17 @@ class CarViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         role = get_user_role(self.request.user)
+
         if role in (UserProfile.Role.STAFF, UserProfile.Role.ADMIN):
             return Car.objects.select_related("owner").all()
-        return Car.objects.select_related("owner").filter(owner=self.request.user)
+
+        return Car.objects.select_related("owner").filter(
+            owner=self.request.user
+        )
 
     def perform_create(self, serializer):
         car = serializer.save(owner=self.request.user)
+
         log_action(
             actor=self.request.user,
             action="car_created",
@@ -109,6 +129,7 @@ class CarViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         car = serializer.save()
+
         log_action(
             actor=self.request.user,
             action="car_updated",
@@ -121,6 +142,7 @@ class CarViewSet(viewsets.ModelViewSet):
         car_id = instance.id
         plate = instance.license_plate
         instance.delete()
+
         log_action(
             actor=self.request.user,
             action="car_deleted",
@@ -137,12 +159,15 @@ class ServiceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
+
         if get_user_role(self.request.user) == UserProfile.Role.CLIENT:
             return qs.filter(is_active=True)
+
         return qs
 
     def perform_create(self, serializer):
         service = serializer.save()
+
         log_action(
             actor=self.request.user,
             action="service_created",
@@ -159,12 +184,15 @@ class MechanicViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
+
         if get_user_role(self.request.user) == UserProfile.Role.CLIENT:
             return qs.filter(is_active=True)
+
         return qs
 
     def perform_create(self, serializer):
         mechanic = serializer.save()
+
         log_action(
             actor=self.request.user,
             action="mechanic_created",
@@ -176,31 +204,49 @@ class MechanicViewSet(viewsets.ModelViewSet):
 
 class AppointmentViewSet(viewsets.ModelViewSet):
     serializer_class = AppointmentSerializer
-    permission_classes = [IsAuthenticated, IsAppointmentParticipantOrStaffAdmin]
+    permission_classes = [
+        IsAuthenticated,
+        IsAppointmentParticipantOrStaffAdmin,
+    ]
 
     def get_queryset(self):
         role = get_user_role(self.request.user)
-        qs = Appointment.objects.select_related("client", "car", "service", "mechanic")
+
+        qs = Appointment.objects.select_related(
+            "client",
+            "car",
+            "service",
+            "mechanic",
+        )
+
         if role in (UserProfile.Role.STAFF, UserProfile.Role.ADMIN):
             return qs.all()
+
         return qs.filter(client=self.request.user)
 
     def perform_create(self, serializer):
         service = serializer.validated_data["service"]
         scheduled_at = serializer.validated_data["scheduled_at"]
-        end_at = scheduled_at + timedelta(minutes=service.duration_minutes)
+        end_at = scheduled_at + timedelta(
+            minutes=service.duration_minutes
+        )
+
         appointment = serializer.save(
             client=self.request.user,
             status=Appointment.Status.CREATED,
             end_at=end_at,
         )
+
         log_action(
             actor=self.request.user,
             action="appointment_created",
             target_model="Appointment",
             target_id=appointment.id,
             appointment=appointment,
-            details={"status": appointment.status, "service_id": service.id},
+            details={
+                "status": appointment.status,
+                "service_id": service.id,
+            },
         )
 
     @action(detail=True, methods=["post", "patch"], url_path="status")
@@ -214,36 +260,62 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         new_status = serializer.validated_data["status"]
         role = get_user_role(request.user)
 
-        if new_status not in ALLOWED_TRANSITIONS.get(appointment.status, set()):
+        if new_status not in ALLOWED_TRANSITIONS.get(
+            appointment.status,
+            set(),
+        ):
             return Response(
-                {"detail": f"Переход из статуса '{appointment.status}' в '{new_status}' запрещён."},
-                status=status.HTTP_400_BAD_REQUEST,
+                {
+                    "detail": (
+                        f"Переход из статуса '{appointment.status}' "
+                        f"в '{new_status}' запрещён."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
             )
 
-        if role == UserProfile.Role.CLIENT and new_status != Appointment.Status.CANCELLED:
+        if (
+            role == UserProfile.Role.CLIENT
+            and new_status != Appointment.Status.CANCELLED
+        ):
             return Response(
-                {"detail": "Клиент может только отменить свою запись."},
+                {
+                    "detail": (
+                        "Клиент может только отменить свою запись."
+                    )
+                },
                 status=status.HTTP_403_FORBIDDEN,
             )
 
         old_status = appointment.status
-        appointment.status = new_status
-        if "mechanic" in serializer.validated_data:
-            appointment.mechanic = serializer.validated_data["mechanic"]
-        appointment.save()
 
-        log_action(
-            actor=request.user,
-            action="appointment_status_changed",
-            target_model="Appointment",
-            target_id=appointment.id,
-            appointment=appointment,
-            details={"from": old_status, "to": new_status},
-        )
+        with transaction.atomic():
+            appointment.status = new_status
+
+            if "mechanic" in serializer.validated_data:
+                appointment.mechanic = serializer.validated_data["mechanic"]
+
+            appointment.save()
+
+            log_action(
+                actor=request.user,
+                action="appointment_status_changed",
+                target_model="Appointment",
+                target_id=appointment.id,
+                appointment=appointment,
+                details={
+                    "from": old_status,
+                    "to": new_status,
+                },
+            )
+
         return Response(AppointmentSerializer(appointment).data)
 
 
 class ActionLogViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = ActionLog.objects.select_related("actor", "appointment").all()
+    queryset = ActionLog.objects.select_related(
+        "actor",
+        "appointment",
+    ).all()
     serializer_class = ActionLogSerializer
     permission_classes = [IsAuthenticated, IsStaffOrAdmin]
