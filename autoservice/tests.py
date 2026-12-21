@@ -4,7 +4,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import ActionLog, Appointment, Car, Service, UserProfile
+from .models import ActionLog, Appointment, Car, Mechanic, Service, UserProfile
 
 
 User = get_user_model()
