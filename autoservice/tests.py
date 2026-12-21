@@ -428,7 +428,7 @@ class AppointmentExportTests(TestCase):
         found_safe = False
         for row in rows:
             for field in row:
-                if field == "=SUM(1+1)":
+                if field == "'=SUM(1+1)":
                     found_dangerous = True
                 if field == "SafeMake":
                     found_safe = True
