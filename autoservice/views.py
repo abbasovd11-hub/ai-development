@@ -1,6 +1,8 @@
+import csv
 from datetime import datetime, timedelta
 
 from django.db import transaction
+from django.http import HttpResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -395,6 +397,52 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             )
 
         return Response(AppointmentSerializer(appointment).data)
+
+    @action(detail=False, methods=["get"], url_path="export-csv")
+    def export_csv(self, request):
+        if get_user_role(request.user) not in (
+            UserProfile.Role.STAFF,
+            UserProfile.Role.ADMIN,
+        ):
+            return Response(status=status.HTTP_403_FORBIDDEN)
+
+        queryset = self.get_queryset()
+
+        response = HttpResponse(content_type="text/csv")
+        response["Content-Disposition"] = (
+            'attachment; filename="appointments.csv"'
+        )
+
+        # BOM для корректного открытия в Excel (UTF-8)
+        response.write("\ufeff".encode("utf8"))
+
+        writer = csv.writer(response, delimiter=";")
+        writer.writerow(
+            [
+                "ID",
+                "Клиент",
+                "Автомобиль",
+                "Услуга",
+                "Механик",
+                "Время записи",
+                "Статус",
+            ]
+        )
+
+        for app in queryset:
+            writer.writerow(
+                [
+                    app.id,
+                    app.client.username,
+                    str(app.car),
+                    app.service.name,
+                    app.mechanic.full_name if app.mechanic else "-",
+                    app.scheduled_at.strftime("%Y-%m-%d %H:%M"),
+                    app.get_status_display(),
+                ]
+            )
+
+        return response
 
 
 class UserViewSet(viewsets.ReadOnlyModelViewSet):

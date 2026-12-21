@@ -4,6 +4,7 @@
 
 ## что умеет
 
+- CSV-отчёт по записям: `GET /api/appointments/export-csv/` доступен сотрудникам и администраторам; поддерживаются параметры `date_from` и `date_to` в формате `YYYY-MM-DD` (например, `/api/appointments/export-csv/?date_from=2023-10-01&date_to=2023-10-31`)
 - регистрация и вход по jwt токенам (`/api/auth/register/` и `/api/auth/token/`)
 - три роли: `client` `staff` `admin`
 - добавление машин услуг механиков и записей на ремонт

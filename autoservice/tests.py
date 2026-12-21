@@ -231,3 +231,66 @@ class AppointmentStatusTests(TestCase):
         response = self.api_client.patch(url, {"status": "confirmed", "mechanic": m1.id}, format="json")
 
         self.assertEqual(response.status_code, 400)
+
+
+class AppointmentExportTests(TestCase):
+    def setUp(self):
+        self.staff_user = User.objects.create_user(
+            username="staff_export", password="pass"
+        )
+        UserProfile.objects.create(
+            user=self.staff_user, role=UserProfile.Role.STAFF
+        )
+        self.client_user = User.objects.create_user(
+            username="client_export", password="pass"
+        )
+        UserProfile.objects.create(
+            user=self.client_user, role=UserProfile.Role.CLIENT
+        )
+
+        self.car = Car.objects.create(
+            owner=self.client_user, make="T", model="C", year=2020,
+            license_plate="EXP001", vin="12345678901234567"
+        )
+        self.service = Service.objects.create(
+            name="S1", duration_minutes=30, price=100
+        )
+        
+        self.date = timezone.now().replace(hour=10, minute=0, second=0, microsecond=0)
+        self.appointment = Appointment.objects.create(
+            client=self.client_user, car=self.car, service=self.service,
+            scheduled_at=self.date, status=Appointment.Status.CREATED
+        )
+
+        self.api_client = APIClient()
+        self.export_url = reverse("appointment-export-csv")
+
+    def test_client_cannot_export_csv(self):
+        self.api_client.force_authenticate(user=self.client_user)
+        response = self.api_client.get(self.export_url)
+        self.assertEqual(response.status_code, 403)
+
+    def test_staff_can_export_csv_with_filters(self):
+        # Создаем еще одну запись на другой день
+        Appointment.objects.create(
+            client=self.client_user, car=self.car, service=self.service,
+            scheduled_at=self.date + timezone.timedelta(days=2),
+            status=Appointment.Status.CREATED
+        )
+
+        self.api_client.force_authenticate(user=self.staff_user)
+        
+        # Фильтр на сегодня
+        today_str = self.date.strftime("%Y-%m-%d")
+        response = self.api_client.get(self.export_url, {"date_from": today_str, "date_to": today_str})
+        
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "text/csv")
+        
+        content = response.content.decode("utf-8-sig") # Пропускаем BOM
+        lines = content.strip().split("\r\n")
+        
+        # Заголовок + 1 строка данных
+        self.assertEqual(len(lines), 2)
+        self.assertIn("Клиент;Автомобиль;Услуга", lines[0])
+        self.assertIn("client_export", lines[1])
