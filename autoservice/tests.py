@@ -424,7 +424,7 @@ class AppointmentExportTests(TestCase):
         found_dangerous = False
         found_safe = False
         for line in lines:
-            if "='=SUM(1+1)" in line:
+            if "=SUM(1+1)" in line and line.startswith("'"):
                 found_dangerous = True
             if "SafeMake" in line and not line.startswith("'"):
                 found_safe = True
