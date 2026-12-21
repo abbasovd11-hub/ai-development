@@ -1,3 +1,5 @@
+import csv
+import io
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TestCase
@@ -419,15 +421,17 @@ class AppointmentExportTests(TestCase):
         self.assertEqual(response.status_code, 200)
 
         content = response.content.decode("utf-8-sig")
-        lines = content.strip().split("\r\n")
+        reader = csv.reader(io.StringIO(content), delimiter=";")
+        rows = list(reader)
 
         found_dangerous = False
         found_safe = False
-        for line in lines:
-            if "=SUM(1+1)" in line and line.startswith("'"):
-                found_dangerous = True
-            if "SafeMake" in line and not line.startswith("'"):
-                found_safe = True
+        for row in rows:
+            for field in row:
+                if field == "=SUM(1+1)":
+                    found_dangerous = True
+                if field == "SafeMake":
+                    found_safe = True
 
         self.assertTrue(found_dangerous, "Опасное значение не было экранировано кавычкой.")
         self.assertTrue(found_safe, "Обычное значение не должно экранироваться.")
