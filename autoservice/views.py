@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -28,6 +29,11 @@ from .serializers import (
 )
 
 
+ACTIVE_APPOINTMENT_STATUSES = (
+    Appointment.Status.CREATED,
+    Appointment.Status.CONFIRMED,
+)
+
 ALLOWED_TRANSITIONS = {
     Appointment.Status.CREATED: {
         Appointment.Status.CONFIRMED,
@@ -40,6 +46,40 @@ ALLOWED_TRANSITIONS = {
     Appointment.Status.COMPLETED: set(),
     Appointment.Status.CANCELLED: set(),
 }
+
+
+def lock_and_check_mechanic(
+    mechanic,
+    scheduled_at,
+    end_at,
+    exclude_appointment_id=None,
+):
+    """Блокирует механика и проверяет, свободен ли он в это время."""
+    locked_mechanic = Mechanic.objects.select_for_update().get(
+        pk=mechanic.pk
+    )
+
+    conflicts = Appointment.objects.filter(
+        mechanic=locked_mechanic,
+        status__in=ACTIVE_APPOINTMENT_STATUSES,
+        scheduled_at__lt=end_at,
+        end_at__gt=scheduled_at,
+    )
+
+    if exclude_appointment_id is not None:
+        conflicts = conflicts.exclude(pk=exclude_appointment_id)
+
+    if conflicts.exists():
+        raise ValidationError(
+            {
+                "scheduled_at": (
+                    "У этого механика уже есть запись "
+                    "на выбранное время."
+                )
+            }
+        )
+
+    return locked_mechanic
 
 
 class RegisterView(APIView):
@@ -230,24 +270,34 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         end_at = scheduled_at + timedelta(
             minutes=service.duration_minutes
         )
+        mechanic = serializer.validated_data.get("mechanic")
 
-        appointment = serializer.save(
-            client=self.request.user,
-            status=Appointment.Status.CREATED,
-            end_at=end_at,
-        )
+        with transaction.atomic():
+            if mechanic is not None:
+                mechanic = lock_and_check_mechanic(
+                    mechanic=mechanic,
+                    scheduled_at=scheduled_at,
+                    end_at=end_at,
+                )
 
-        log_action(
-            actor=self.request.user,
-            action="appointment_created",
-            target_model="Appointment",
-            target_id=appointment.id,
-            appointment=appointment,
-            details={
-                "status": appointment.status,
-                "service_id": service.id,
-            },
-        )
+            appointment = serializer.save(
+                client=self.request.user,
+                status=Appointment.Status.CREATED,
+                end_at=end_at,
+                mechanic=mechanic,
+            )
+
+            log_action(
+                actor=self.request.user,
+                action="appointment_created",
+                target_model="Appointment",
+                target_id=appointment.id,
+                appointment=appointment,
+                details={
+                    "status": appointment.status,
+                    "service_id": service.id,
+                },
+            )
 
     @action(detail=True, methods=["post", "patch"], url_path="status")
     def set_status(self, request, pk=None):
@@ -260,40 +310,59 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         new_status = serializer.validated_data["status"]
         role = get_user_role(request.user)
 
-        if new_status not in ALLOWED_TRANSITIONS.get(
-            appointment.status,
-            set(),
-        ):
-            return Response(
-                {
-                    "detail": (
-                        f"Переход из статуса '{appointment.status}' "
-                        f"в '{new_status}' запрещён."
-                    )
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
-
-        if (
-            role == UserProfile.Role.CLIENT
-            and new_status != Appointment.Status.CANCELLED
-        ):
-            return Response(
-                {
-                    "detail": (
-                        "Клиент может только отменить свою запись."
-                    )
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        old_status = appointment.status
-
         with transaction.atomic():
+            appointment = Appointment.objects.select_for_update().get(
+                pk=appointment.pk
+            )
+
+            if new_status not in ALLOWED_TRANSITIONS.get(
+                appointment.status,
+                set(),
+            ):
+                return Response(
+                    {
+                        "detail": (
+                            f"Переход из статуса '{appointment.status}' "
+                            f"в '{new_status}' запрещён."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            if (
+                role == UserProfile.Role.CLIENT
+                and new_status != Appointment.Status.CANCELLED
+            ):
+                return Response(
+                    {
+                        "detail": (
+                            "Клиент может только отменить свою запись."
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            old_status = appointment.status
+            mechanic = serializer.validated_data.get(
+                "mechanic",
+                appointment.mechanic,
+            )
+
+            if (
+                new_status in ACTIVE_APPOINTMENT_STATUSES
+                and mechanic is not None
+            ):
+                mechanic = lock_and_check_mechanic(
+                    mechanic=mechanic,
+                    scheduled_at=appointment.scheduled_at,
+                    end_at=appointment.end_at,
+                    exclude_appointment_id=appointment.pk,
+                )
+
             appointment.status = new_status
 
             if "mechanic" in serializer.validated_data:
-                appointment.mechanic = serializer.validated_data["mechanic"]
+                appointment.mechanic = mechanic
 
             appointment.save()
 
