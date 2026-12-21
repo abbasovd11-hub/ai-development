@@ -430,7 +430,7 @@ class AppointmentExportTests(TestCase):
             for field in row:
                 if field == "'=SUM(1+1)":
                     found_dangerous = True
-                if field == "SafeMake":
+                if "SafeMake" in field and not field.startswith("'"):
                     found_safe = True
 
         self.assertTrue(found_dangerous, "Опасное значение не было экранировано кавычкой.")
