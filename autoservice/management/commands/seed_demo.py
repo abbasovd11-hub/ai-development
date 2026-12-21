@@ -11,16 +11,31 @@ from autoservice.models import Appointment, Car, Mechanic, Service, UserProfile
 class Command(BaseCommand):
     help = "Создаёт демонстрационные данные автосервиса"
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--password",
+            type=str,
+            default="",
+            help="Пароль для демо-пользователей (если требуется для входа)",
+        )
+
     @transaction.atomic
     def handle(self, *args, **options):
         User = get_user_model()
+        password = options.get("password")
 
         client, client_created = User.objects.get_or_create(
             username="demo_client",
             defaults={"email": "demo-client@example.com"},
         )
         if client_created:
-            client.set_unusable_password()
+            if password:
+                client.set_password(password)
+            else:
+                client.set_unusable_password()
+            client.save(update_fields=["password"])
+        elif password:
+            client.set_password(password)
             client.save(update_fields=["password"])
 
         staff, staff_created = User.objects.get_or_create(
@@ -28,7 +43,13 @@ class Command(BaseCommand):
             defaults={"email": "demo-staff@example.com"},
         )
         if staff_created:
-            staff.set_unusable_password()
+            if password:
+                staff.set_password(password)
+            else:
+                staff.set_unusable_password()
+            staff.save(update_fields=["password"])
+        elif password:
+            staff.set_password(password)
             staff.save(update_fields=["password"])
 
         UserProfile.objects.update_or_create(
@@ -79,7 +100,7 @@ class Command(BaseCommand):
             },
         )
 
-        appointment_date = timezone.localdate() + timedelta(days=1)
+        appointment_date = timezone.localdate()
         local_timezone = timezone.get_current_timezone()
 
         for index, service in enumerate(services):
@@ -91,12 +112,12 @@ class Command(BaseCommand):
                 local_timezone,
             )
 
-            Appointment.objects.get_or_create(
+            Appointment.objects.update_or_create(
                 client=client,
                 car=car,
                 service=service,
-                scheduled_at=scheduled_at,
                 defaults={
+                    "scheduled_at": scheduled_at,
                     "mechanic": mechanic,
                     "status": Appointment.Status.CREATED,
                 },
