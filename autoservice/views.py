@@ -51,6 +51,14 @@ ALLOWED_TRANSITIONS = {
 }
 
 
+def sanitize_csv_value(value) -> str:
+    """Экранирует опасные символы для защиты от CSV Injection (формул)."""
+    s = str(value) if value is not None else ""
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
 def lock_and_check_mechanic(
     mechanic,
     scheduled_at,
@@ -432,13 +440,13 @@ class AppointmentViewSet(viewsets.ModelViewSet):
         for app in queryset:
             writer.writerow(
                 [
-                    app.id,
-                    app.client.username,
-                    str(app.car),
-                    app.service.name,
-                    app.mechanic.full_name if app.mechanic else "-",
-                    app.scheduled_at.strftime("%Y-%m-%d %H:%M"),
-                    app.get_status_display(),
+                    sanitize_csv_value(app.id),
+                    sanitize_csv_value(app.client.username),
+                    sanitize_csv_value(str(app.car)),
+                    sanitize_csv_value(app.service.name),
+                    sanitize_csv_value(app.mechanic.full_name if app.mechanic else "-"),
+                    sanitize_csv_value(app.scheduled_at.strftime("%Y-%m-%d %H:%M")),
+                    sanitize_csv_value(app.get_status_display()),
                 ]
             )
 

@@ -389,6 +389,51 @@ class AppointmentExportTests(TestCase):
         self.assertIn("Клиент;Автомобиль;Услуга", lines[0])
         self.assertIn("client_export", lines[1])
 
+    def test_csv_formula_injection_escaping(self):
+        # Создаем клиента с опасным именем, начинающимся с формулы
+        dangerous_client = User.objects.create_user(
+            username="=SUM(1+1)",
+            password="pass",
+        )
+        UserProfile.objects.create(
+            user=dangerous_client,
+            role=UserProfile.Role.CLIENT,
+        )
+        safe_car = Car.objects.create(
+            owner=dangerous_client,
+            make="SafeMake",
+            model="SafeModel",
+            year=2021,
+            license_plate="SAFE01",
+            vin="76543210987654321",
+        )
+        Appointment.objects.create(
+            client=dangerous_client,
+            car=safe_car,
+            service=self.service,
+            scheduled_at=self.date + timezone.timedelta(days=5),
+            status=Appointment.Status.CREATED,
+        )
+
+        self.api_client.force_authenticate(user=self.staff_user)
+        response = self.api_client.get(self.export_url)
+        self.assertEqual(response.status_code, 200)
+
+        content = response.content.decode("utf-8-sig")
+        lines = content.strip().split("\r\n")
+
+        # Находим строку с опасным клиентом
+        found_dangerous = False
+        found_safe = False
+        for line in lines:
+            if "='=SUM(1+1)" in line:
+                found_dangerous = True
+            if "SafeMake" in line and not line.startswith("'"):
+                found_safe = True
+
+        self.assertTrue(found_dangerous, "Опасное значение не было экранировано кавычкой.")
+        self.assertTrue(found_safe, "Обычное значение не должно экранироваться.")
+
 
 class SeedDemoCommandTests(TestCase):
     def test_running_command_twice_does_not_create_duplicates(self):
