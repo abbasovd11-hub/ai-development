@@ -8,6 +8,7 @@ from .views import (
     MechanicViewSet,
     RegisterView,
     ServiceViewSet,
+    UserViewSet,
 )
 
 router = DefaultRouter()
@@ -16,6 +17,7 @@ router.register("services", ServiceViewSet, basename="service")
 router.register("mechanics", MechanicViewSet, basename="mechanic")
 router.register("appointments", AppointmentViewSet, basename="appointment")
 router.register("logs", ActionLogViewSet, basename="actionlog")
+router.register("users", UserViewSet, basename="user")
 
 urlpatterns = [
     path("auth/register/", RegisterView.as_view(), name="auth-register"),

@@ -15,6 +15,11 @@ def get_user_role(user) -> str:
     return UserProfile.Role.CLIENT
 
 
+class IsAdmin(BasePermission):
+    def has_permission(self, request, view):
+        return get_user_role(request.user) == UserProfile.Role.ADMIN
+
+
 class IsStaffOrAdmin(BasePermission):
     def has_permission(self, request, view):
         return get_user_role(request.user) in (
