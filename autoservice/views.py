@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from .audit import log_action
 from .models import ActionLog, Appointment, Car, Mechanic, Service, UserProfile
 from .permissions import (
+    IsAdmin,
     IsAppointmentParticipantOrStaffAdmin,
     IsCarOwnerOrStaffAdmin,
     IsStaffOrAdmin,
@@ -394,6 +395,12 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             )
 
         return Response(AppointmentSerializer(appointment).data)
+
+
+class UserViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = UserProfile.objects.select_related("user").all()
+    serializer_class = UserProfileSerializer
+    permission_classes = [IsAuthenticated, IsAdmin]
 
 
 class ActionLogViewSet(viewsets.ReadOnlyModelViewSet):
