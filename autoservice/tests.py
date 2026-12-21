@@ -106,3 +106,71 @@ class AppointmentStatusTests(TestCase):
                 actor=self.staff_user,
             ).exists()
         )
+
+    def test_overlapping_appointments_are_forbidden(self):
+        # Существующая запись: self.appointment (CREATED)
+        # Создаем вторую запись на то же время с тем же механиком
+        mechanic = Mechanic.objects.create(full_name="Ivanov", is_active=True)
+        self.appointment.mechanic = mechanic
+        self.appointment.save()
+
+        # Новая запись перекрывает существующую
+        data = {
+            "car": self.car.id,
+            "service": self.service.id,
+            "mechanic": mechanic.id,
+            "scheduled_at": self.appointment.scheduled_at + timezone.timedelta(minutes=10),
+        }
+        
+        self.api_client.force_authenticate(user=self.client_user)
+        response = self.api_client.post(reverse("appointment-list"), data, format="json")
+        
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("scheduled_at", response.data)
+
+    def test_adjacent_appointments_are_allowed(self):
+        mechanic = Mechanic.objects.create(full_name="Petrov", is_active=True)
+        # Запись 1: 10:00 - 11:00
+        start1 = timezone.now().replace(hour=10, minute=0, second=0, microsecond=0)
+        self.appointment.mechanic = mechanic
+        self.appointment.scheduled_at = start1
+        self.appointment.end_at = start1 + timezone.timedelta(minutes=60)
+        self.appointment.save()
+
+        # Запись 2: 11:00 - 12:00 (ровно в стык)
+        data = {
+            "car": self.car.id,
+            "service": self.service.id,
+            "mechanic": mechanic.id,
+            "scheduled_at": self.appointment.end_at,
+        }
+        
+        self.api_client.force_authenticate(user=self.client_user)
+        response = self.api_client.post(reverse("appointment-list"), data, format="json")
+        
+        self.assertEqual(response.status_code, 201)
+
+    def test_assign_busy_mechanic_via_status_update_fails(self):
+        m1 = Mechanic.objects.create(full_name="M1", is_active=True)
+        start = timezone.now().replace(hour=14, minute=0, second=0, microsecond=0)
+        
+        # Запись 1 заняла механика
+        Appointment.objects.create(
+            client=self.client_user, car=self.car, service=self.service,
+            mechanic=m1, scheduled_at=start, status=Appointment.Status.CONFIRMED,
+            end_at=start + timezone.timedelta(minutes=60)
+        )
+
+        # Запись 2 (без механика изначально) пытается назначить m1 на то же время
+        a2 = Appointment.objects.create(
+            client=self.client_user, car=self.car, service=self.service,
+            scheduled_at=start + timezone.timedelta(minutes=30), 
+            status=Appointment.Status.CREATED,
+            end_at=start + timezone.timedelta(minutes=90)
+        )
+
+        self.api_client.force_authenticate(user=self.staff_user)
+        url = reverse("appointment-set-status", kwargs={"pk": a2.pk})
+        response = self.api_client.patch(url, {"status": "confirmed", "mechanic": m1.id}, format="json")
+
+        self.assertEqual(response.status_code, 400)
