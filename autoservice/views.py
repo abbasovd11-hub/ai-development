@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.db import transaction
 from rest_framework import status, viewsets
@@ -259,10 +259,25 @@ class AppointmentViewSet(viewsets.ModelViewSet):
             "mechanic",
         )
 
-        if role in (UserProfile.Role.STAFF, UserProfile.Role.ADMIN):
-            return qs.all()
+        if role not in (UserProfile.Role.STAFF, UserProfile.Role.ADMIN):
+            qs = qs.filter(client=self.request.user)
 
-        return qs.filter(client=self.request.user)
+        date_from = self.request.query_params.get("date_from")
+        date_to = self.request.query_params.get("date_to")
+
+        try:
+            if date_from:
+                dt_from = datetime.strptime(date_from, "%Y-%m-%d")
+                qs = qs.filter(scheduled_at__date__gte=dt_from.date())
+            if date_to:
+                dt_to = datetime.strptime(date_to, "%Y-%m-%d")
+                qs = qs.filter(scheduled_at__date__lte=dt_to.date())
+        except ValueError:
+            raise ValidationError(
+                {"detail": "Неверный формат даты. Используйте YYYY-MM-DD."}
+            )
+
+        return qs
 
     def perform_create(self, serializer):
         service = serializer.validated_data["service"]

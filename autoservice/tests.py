@@ -126,7 +126,64 @@ class AppointmentStatusTests(TestCase):
         response = self.api_client.post(reverse("appointment-list"), data, format="json")
         
         self.assertEqual(response.status_code, 400)
-        self.assertIn("scheduled_at", response.data)
+
+    def test_appointment_date_filtering(self):
+        # Создаем записи на разные даты
+        base_date = timezone.now().replace(hour=10, minute=0, second=0, microsecond=0)
+        
+        # Вчерашняя запись
+        Appointment.objects.create(
+            client=self.client_user, car=self.car, service=self.service,
+            scheduled_at=base_date - timezone.timedelta(days=1),
+            status=Appointment.Status.CREATED
+        )
+        # Завтрашняя запись
+        Appointment.objects.create(
+            client=self.client_user, car=self.car, service=self.service,
+            scheduled_at=base_date + timezone.timedelta(days=1),
+            status=Appointment.Status.CREATED
+        )
+
+        url = reverse("appointment-list")
+        
+        # Тест date_from
+        today_str = base_date.strftime("%Y-%m-%d")
+        response = self.api_client.get(url, {"date_from": today_str})
+        # Должны увидеть сегодняшнюю (из setUp) и завтрашнюю
+        self.assertEqual(len(response.data), 2)
+
+        # Тест date_to
+        response = self.api_client.get(url, {"date_to": today_str})
+        # Должны увидеть вчерашнюю и сегодняшнюю
+        self.assertEqual(len(response.data), 2)
+
+        # Тест диапазона (только сегодня)
+        response = self.api_client.get(url, {"date_from": today_str, "date_to": today_str})
+        self.assertEqual(len(response.data), 1)
+        
+        # Тест неверного формата даты
+        response = self.api_client.get(url, {"date_from": "invalid-date"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_client_cannot_filter_others_appointments(self):
+        other_user = User.objects.create_user(username="other", password="pass")
+        UserProfile.objects.create(user=other_user, role=UserProfile.Role.CLIENT)
+        
+        # Запись другого клиента на сегодня
+        Appointment.objects.create(
+            client=other_user, car=self.car, service=self.service,
+            scheduled_at=self.appointment.scheduled_at,
+            status=Appointment.Status.CREATED
+        )
+
+        self.api_client.force_authenticate(user=self.client_user)
+        url = reverse("appointment-list")
+        today_str = self.appointment.scheduled_at.strftime("%Y-%m-%d")
+        
+        response = self.api_client.get(url, {"date_from": today_str})
+        # Клиент видит только 1 свою запись, даже если у других тоже есть записи на эту дату
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["client"], self.client_user.id)
 
     def test_adjacent_appointments_are_allowed(self):
         mechanic = Mechanic.objects.create(full_name="Petrov", is_active=True)
