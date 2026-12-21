@@ -390,7 +390,6 @@ class AppointmentExportTests(TestCase):
         self.assertIn("client_export", lines[1])
 
     def test_csv_formula_injection_escaping(self):
-        # Создаем клиента с опасным именем, начинающимся с формулы
         dangerous_client = User.objects.create_user(
             username="=SUM(1+1)",
             password="pass",
@@ -422,7 +421,6 @@ class AppointmentExportTests(TestCase):
         content = response.content.decode("utf-8-sig")
         lines = content.strip().split("\r\n")
 
-        # Находим строку с опасным клиентом
         found_dangerous = False
         found_safe = False
         for line in lines:
